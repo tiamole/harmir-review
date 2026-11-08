@@ -1,0 +1,712 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HARMIR Review</title>
+<!--
+  HARMIR review tool. Two modes:
+  * offline: `python -m harmir review-build` embeds one package below; the file runs
+    from disk in any current browser;
+  * hosted: `python -m harmir review-site` writes this page with no package; it asks
+    for the reviewer's access code, fetches the sealed package next to it and decrypts
+    it in the browser (PBKDF2-SHA256 and AES-GCM, Web Crypto).
+  Either way the page loads no external resources and sends nothing anywhere. Progress
+  is kept in this browser (localStorage) and can be saved to and resumed from a file.
+-->
+<style>
+:root {
+  --bg: #f7f7f4; --panel: #ffffff; --fg: #1c2024; --muted: #5b626a; --rule: #d9dad4;
+  --accent: #245d9a; --accent-ink: #ffffff; --soft: #eaf1f9; --done: #1e7a35; --todo: #a35a00;
+  --sel: #ffe9a8; --sel-ink: #3d2f00; --danger: #b3261e;
+  --sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16181b; --panel: #1f2226; --fg: #e7e8e4; --muted: #a3a9b0; --rule: #353a40;
+    --accent: #8ab8ee; --accent-ink: #10161d; --soft: #22303f; --done: #6fd38a; --todo: #f0b35c;
+    --sel: #5b4a12; --sel-ink: #fff3c4; --danger: #f2948d; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.55 var(--sans); }
+button, input, textarea, select { font: inherit; color: inherit; }
+header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--rule);
+  padding: 0.6rem max(16px, 2vw); display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+header h1 { font-size: 1.05rem; margin: 0; font-weight: 650; }
+header .who { color: var(--muted); font-size: 0.88rem; }
+.progress { flex: 1 1 12rem; display: flex; align-items: center; gap: 0.6rem; min-width: 10rem; }
+.bar { flex: 1; height: 8px; background: var(--rule); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--done); width: 0; }
+.progress span { font-size: 0.85rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.btn { border: 1px solid var(--rule); background: var(--panel); border-radius: 6px; padding: 0.35rem 0.75rem; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:focus-visible, .opt:focus-within, .tok:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.5rem; padding: 1.25rem max(16px, 2vw) 4rem; max-width: 84rem; margin: 0 auto; }
+nav { position: sticky; top: 4.2rem; align-self: start; max-height: calc(100vh - 5rem); overflow: auto; }
+nav ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+nav a { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.35rem 0.55rem; border-radius: 5px;
+  color: var(--fg); text-decoration: none; font-size: 0.9rem; }
+nav a:hover { background: var(--soft); }
+nav a.on { background: var(--soft); font-weight: 600; }
+nav a .n { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.82rem; white-space: nowrap; }
+nav a .n.ok { color: var(--done); }
+nav .sect { margin: 0.9rem 0 0.3rem; font-size: 0.74rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+main { min-width: 0; display: grid; gap: 1rem; align-content: start; }
+h2 { font-size: 1.35rem; margin: 0; }
+h3 { font-size: 1rem; margin: 0; }
+p { margin: 0; }
+.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 1rem 1.1rem; display: grid; gap: 0.75rem; min-width: 0; }
+.need { border-left: 4px solid var(--accent); }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
+.kv dt { color: var(--muted); font-size: 0.88rem; }
+.kv dd { margin: 0; }
+.item { display: grid; gap: 0.7rem; }
+.item.complete { border-color: color-mix(in srgb, var(--done) 55%, var(--rule)); }
+.item-head { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.8rem; color: var(--muted); }
+.item-head .st.ok { color: var(--done); font-weight: 600; }
+.item-head .st.no { color: var(--todo); }
+.passage { font-size: 1.12rem; line-height: 2; }
+.ctx { color: var(--muted); font-size: 0.92rem; }
+.ctx b { font-weight: 500; font-size: 0.75rem; letter-spacing: 0.05em; text-transform: uppercase; margin-right: 0.4rem; }
+.tok { display: inline-block; border: 1px solid transparent; border-radius: 4px; padding: 0 0.2rem; margin: 0 0.05rem; cursor: pointer; background: none; line-height: 1.6; font: inherit; }
+.tok:hover { border-color: var(--rule); }
+.tok.on { background: var(--sel); color: var(--sel-ink); border-color: var(--todo); }
+.tok[disabled] { cursor: default; }
+.pair { font-family: var(--mono); font-size: 1.15rem; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.pair .arrow { color: var(--muted); font-family: var(--sans); }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+ul.plain { margin: 0; padding-left: 1.1rem; }
+.q { display: grid; gap: 0.35rem; }
+.q > .label { font-weight: 600; font-size: 0.92rem; }
+.q > .label .req { color: var(--todo); font-weight: 500; font-size: 0.8rem; margin-left: 0.35rem; }
+.opts { display: grid; gap: 0.3rem; }
+.opts.row { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.opt { display: flex; gap: 0.55rem; align-items: flex-start; border: 1px solid var(--rule); border-radius: 6px; padding: 0.35rem 0.6rem; cursor: pointer; }
+.opt:hover { border-color: var(--accent); }
+.opt input { margin-top: 0.3rem; accent-color: var(--accent); }
+.opt.on { border-color: var(--accent); background: var(--soft); }
+.opt .key { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); border: 1px solid var(--rule); border-radius: 3px; padding: 0 0.25rem; margin-left: auto; align-self: center; }
+.opt .help { display: block; color: var(--muted); font-size: 0.85rem; }
+textarea, input[type=text] { width: 100%; border: 1px solid var(--rule); border-radius: 6px; padding: 0.45rem 0.6rem; background: var(--bg); }
+textarea { min-height: 3.2rem; resize: vertical; }
+.hint { color: var(--muted); font-size: 0.86rem; }
+.notice { border-left: 4px solid var(--todo); padding: 0.5rem 0.8rem; background: var(--panel); border-radius: 0 6px 6px 0; }
+.notice.ok { border-left-color: var(--done); }
+.notice.err { border-left-color: var(--danger); }
+.pager { display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }
+.check { display: flex; gap: 0.6rem; align-items: flex-start; }
+.check input { margin-top: 0.3rem; accent-color: var(--accent); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.locked .opt, .locked textarea, .locked input, .locked .tok { pointer-events: none; opacity: 0.8; }
+.why { color: var(--muted); font-size: 0.85rem; border-left: 3px solid var(--rule); padding-left: 0.6rem; }
+.why b { font-weight: 600; color: var(--fg); }
+.feedback { border-left: 4px solid var(--accent); background: var(--soft); padding: 0.5rem 0.8rem; border-radius: 0 6px 6px 0; font-size: 0.92rem; }
+.feedback.match { border-left-color: var(--done); }
+.loader { max-width: 36rem; width: 100%; margin: 2rem auto; }
+.loader input[type=text] { font-family: var(--mono); letter-spacing: 0.04em; text-transform: uppercase; }
+.home { color: var(--accent); text-decoration: none; font-size: 0.88rem; }
+.home:hover { text-decoration: underline; }
+.toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 0.5rem 0.9rem; border-radius: 6px; font-size: 0.9rem; z-index: 10; }
+@media (max-width: 820px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding-left: 16px; padding-right: 16px; }
+  header { position: static; padding-left: 16px; padding-right: 16px; }
+  .progress { flex-basis: 100%; min-width: 0; order: 3; }
+  .progress span { white-space: normal; }
+  .kv { grid-template-columns: minmax(0, 1fr); }
+  .kv dd { margin-bottom: 0.4rem; }
+  nav { position: static; max-height: 14rem; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; padding: 0.5rem; background: var(--panel); }
+}
+@media print { header .actions, nav { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <a class="home" id="home" href="index.html" hidden>Study website</a>
+  <h1 id="title">HARMIR Review</h1>
+  <span class="who" id="who"></span>
+  <div class="progress" aria-live="polite"><div class="bar"><i id="barfill"></i></div><span id="progtext"></span></div>
+  <div class="actions">
+    <button class="btn" id="btn-lang" type="button" hidden lang="it">Italiano</button>
+    <button class="btn" id="btn-save" type="button">Save progress file</button>
+    <label class="btn" for="file-resume" id="lbl-resume">Resume from file</label>
+    <input type="file" id="file-resume" accept=".json,application/json" hidden>
+  </div>
+</header>
+<div class="layout">
+  <nav aria-label="Sections"><div id="nav"></div></nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="application/json" id="package">null</script>
+<script type="application/json" id="i18n">null</script>
+<script>
+(function () {
+  "use strict";
+  var TOOL_VERSION = "1.1.0";
+  var EMBEDDED;
+  try { EMBEDDED = JSON.parse(document.getElementById("package").textContent); }
+  catch (e) { document.getElementById("main").innerHTML = '<div class="notice err">This file does not contain a valid review package. Ask the study team for a new file.</div>'; return; }
+  var HOSTED = EMBEDDED === null, PKG = null;
+  var CODE_KEY = "harmir-review:code", LANG_KEY = "harmir-review:lang";
+
+  // ---- languages: T() translates interface text, tx() translates package text; English is the source ----
+  var DICTS = { en: null }, LANG = "en";
+  try { var emb = JSON.parse(document.getElementById("i18n").textContent); if (emb) for (var lk in emb) DICTS[lk] = emb[lk]; } catch (e) {}
+  (function () {
+    var m = /[?&]lang=([a-z]{2})/.exec(location.search), want = m ? m[1] : null;
+    if (!want) { try { want = localStorage.getItem(LANG_KEY); } catch (e) {} }
+    if (want === "it") LANG = "it";
+  })();
+  function dict() { var d = DICTS[LANG]; return d && d.strings ? d.strings : null; }
+  function fill(s, vars) { if (vars) for (var k in vars) s = s.split("{" + k + "}").join(vars[k]); return s; }
+  function T(s, vars) { var d = dict(), k = s.replace(/\s+/g, " ").trim(); return fill(d && d[k] ? d[k] : s, vars); }
+  function tx(s) {
+    if (s == null || s === "") return s;
+    var d = dict(); if (!d) return s;
+    var k = String(s).replace(/\s+/g, " ").trim();
+    if (d[k]) return d[k];
+    var m;
+    if ((m = /^Word (\d+): (.+)$/.exec(k))) return T("Word {n}: {word}", { n: m[1], word: m[2] });
+    if ((m = /^Word forms, part (\d+)$/.exec(k))) return T("Word forms, part {n}", { n: m[1] });
+    if ((m = /^Word forms (\d+)$/.exec(k))) return T("Word forms {n}", { n: m[1] });
+    if ((m = /^(.+): rule (\S+)$/.exec(k))) return T("{category}: rule {rule}", { category: tx(m[1]), rule: m[2] });
+    return s;
+  }
+  function loadLang(lang) {
+    if (lang === "en" || DICTS[lang]) return Promise.resolve();
+    if (!HOSTED) return Promise.reject(new Error("no translation"));
+    return fetch("i18n/" + lang + ".json", { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error("no translation"); return r.json(); }).then(function (d) { DICTS[lang] = d; });
+  }
+  function setLang(lang, rerender) {
+    return loadLang(lang).then(function () {
+      LANG = lang; try { localStorage.setItem(LANG_KEY, lang); } catch (e) {}
+      document.documentElement.lang = lang;
+      chromeText();
+      if (rerender) rerender();
+    }, function () { LANG = "en"; chromeText(); });
+  }
+  function chromeText() {
+    var b = document.getElementById("btn-lang");
+    b.hidden = !(HOSTED || DICTS.it);
+    b.textContent = LANG === "it" ? "English" : "Italiano"; b.lang = LANG === "it" ? "en" : "it";
+    var sv = document.getElementById("btn-save"); sv.textContent = T("Save progress file"); sv.title = T("Download a progress file you can resume from on any computer");
+    var rs = document.getElementById("lbl-resume"); rs.textContent = T("Resume from file"); rs.title = T("Continue from a saved progress file");
+    document.getElementById("home").textContent = T("Study website");
+    document.getElementById("home").href = LANG === "it" ? "it/index.html" : "index.html";
+    if (PKG) { document.title = tx(PKG.title); document.getElementById("title").textContent = tx(PKG.title); document.getElementById("who").textContent = whoText(); }
+  }
+  function whoText() { return PKG.practice ? T("Practice: nothing is sent or used") : (PKG.reviewer ? T("Reviewer {id}", { id: PKG.reviewer.id }) + (PKG.reviewer.label ? " (" + PKG.reviewer.label + ")" : "") : ""); }
+  function draftNotice() {
+    var d = DICTS[LANG];
+    return LANG !== "en" && d && d.meta && d.meta.status !== "checked" ? el("div", { "class": "notice", text: T("This Italian translation is a draft awaiting review by a native speaker. If in doubt, the English wording prevails.") }) : null;
+  }
+
+  // ---- hosted mode: access code, sealed package, decryption ----
+  function b64(s) { var bin = atob(s), out = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+  function normCode(c) { return String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+  function unseal(sealed, secret) {
+    if (!(window.crypto && crypto.subtle)) return Promise.reject(new Error(T("This browser cannot decrypt the review file. Please use a current version of Chrome, Edge, Firefox or Safari.")));
+    var enc = new TextEncoder();
+    return crypto.subtle.importKey("raw", enc.encode(secret), "PBKDF2", false, ["deriveKey"]).then(function (base) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(sealed.salt), iterations: sealed.iterations, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    }).then(function (key) {
+      return crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(sealed.iv) }, key, b64(sealed.ciphertext));
+    }).then(function (buf) { return JSON.parse(new TextDecoder().decode(buf)); },
+      function (err) { if (err && err.name === "OperationError") throw new Error(T("That access code does not open this file. Check the code in your invitation.")); throw err; });
+  }
+  function fetchPackage(code) {
+    var c = normCode(code);
+    if (c === "PRACTICE") return fetch("p/practice.json", { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error(T("The practice round is not available.")); return r.json(); });
+    if (c.length !== 26) return Promise.reject(new Error(T("An access code has 26 letters and digits, for example ABC234-DEFGH-JKLMN-PQRST-UVWXY.")));
+    return fetch("p/" + c.slice(0, 6).toLowerCase() + ".json", { cache: "no-store" }).then(function (r) {
+      if (r.status === 404) throw new Error(T("No review file matches that access code. Check the code in your invitation."));
+      if (!r.ok) throw new Error(T("The review file could not be loaded (error {status}). Please try again later.", { status: r.status }));
+      return r.json();
+    }).then(function (sealed) { return sealed.format === "harmir-sealed/1" ? unseal(sealed, c.slice(6)) : sealed; });
+  }
+  function showLoader(message) {
+    var main = document.getElementById("main"); main.innerHTML = "";
+    document.querySelector(".layout").style.gridTemplateColumns = "minmax(0, 1fr)";
+    document.querySelector("nav").hidden = true;
+    var box = el("section", { "class": "panel loader" }, [el("h2", { text: T("Open your review") }),
+      el("p", { text: T("Enter the access code from your invitation. The code unlocks your own review file in this browser; nothing you enter is sent anywhere.") })]);
+    var inp = el("input", { type: "text", id: "access-code", autocomplete: "off", spellcheck: "false", placeholder: "ABC234-DEFGH-JKLMN-PQRST-UVWXY", "aria-label": T("Access code") });
+    var err = el("div", { "class": "notice err", hidden: !message, text: message || "" });
+    var go = el("button", { "class": "btn primary", type: "button", text: T("Open"), onclick: function () { open(inp.value); } });
+    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") open(inp.value); });
+    function open(code) {
+      go.disabled = true; go.textContent = T("Opening...");
+      fetchPackage(code).then(function (pkg) {
+        try { sessionStorage.setItem(CODE_KEY, normCode(code)); } catch (e) {}
+        start(pkg);
+      }, function (e2) { go.disabled = false; go.textContent = T("Open"); err.hidden = false; err.textContent = e2.message; });
+    }
+    box.appendChild(el("div", { "class": "q" }, [el("label", { "class": "label", "for": "access-code", text: T("Access code") }), inp]));
+    box.appendChild(err);
+    box.appendChild(el("div", { "class": "pager" }, [el("button", { "class": "btn", type: "button", text: T("Try the practice round"), onclick: function () { open("practice"); } }), go]));
+    box.appendChild(el("p", { "class": "hint" }, [T("No code yet? Read about the study on the study website. The study team sends a code with each invitation."), " ", el("a", { href: LANG === "it" ? "it/index.html" : "index.html", text: T("Study website") })]));
+    var dn = draftNotice(); if (dn) main.insertBefore(dn, box);
+    main.appendChild(box);
+    inp.focus();
+    reshow = function () { showLoader(message); };
+  }
+  var reshow = null;
+  function boot() {
+    document.getElementById("btn-lang").addEventListener("click", function () { setLang(LANG === "it" ? "en" : "it", function () { if (PKG) render(); else if (reshow) reshow(); }); });
+    var go0 = function () { boot2(); };
+    if (LANG !== "en") setLang(LANG, null).then(go0, go0); else { chromeText(); go0(); }
+  }
+  function boot2() {
+    if (!HOSTED) { start(EMBEDDED); return; }
+    document.getElementById("home").hidden = false;
+    document.getElementById("btn-save").hidden = true;
+    document.querySelector("label[for=file-resume]").hidden = true;
+    var m = /(?:^|[#&])code=([^&]+)/.exec(location.hash), code = m ? decodeURIComponent(m[1]) : null;
+    if (!code && /(?:^|[#&])practice(?:&|$)/.test(location.hash)) code = "practice";
+    if (location.hash) { try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
+    if (!code) { try { code = sessionStorage.getItem(CODE_KEY); } catch (e) {} }
+    if (!code) { showLoader(); return; }
+    document.getElementById("main").innerHTML = ""; document.getElementById("main").appendChild(el("div", { "class": "notice", text: T("Opening your review file...") }));
+    fetchPackage(code).then(function (pkg) { try { sessionStorage.setItem(CODE_KEY, normCode(code)); } catch (e) {} start(pkg); },
+      function (e) { try { sessionStorage.removeItem(CODE_KEY); } catch (e2) {} showLoader(e.message); });
+  }
+
+  var STORE_KEY, Q, items = [], itemById = {}, groupOf = {};
+  var state = { responses: {}, signoff: null, view: "intro", started_at: new Date().toISOString() };
+  function start(pkg) {
+    PKG = pkg;
+    if (!PKG || PKG.schema !== "harmir-review/1") { document.getElementById("main").innerHTML = '<div class="notice err">This is not a valid review package. Ask the study team for a new file.</div>'; return; }
+    document.querySelector(".layout").style.gridTemplateColumns = "";
+    document.querySelector("nav").hidden = false;
+    document.getElementById("btn-save").hidden = false;
+    document.querySelector("label[for=file-resume]").hidden = false;
+    STORE_KEY = "harmir-review:" + PKG.package_id;
+    Q = PKG.questions;
+    PKG.groups.forEach(function (g, gi) { g.items.forEach(function (it) { items.push(it); itemById[it.id] = it; groupOf[it.id] = gi; }); });
+    wire();
+    chromeText();
+    load(); render();
+  }
+
+  function load() {
+    try { var s = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); if (s && s.package_id === PKG.package_id) { state.responses = s.responses || {}; state.signoff = s.signoff || null; state.view = s.view || "intro"; state.started_at = s.started_at || state.started_at; } } catch (e) {}
+  }
+  function persist() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ package_id: PKG.package_id, responses: state.responses, signoff: state.signoff, view: state.view, started_at: state.started_at })); } catch (e) {}
+  }
+
+  function el(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (k === "text") e.textContent = attrs[k];
+      else if (k === "html") e.innerHTML = attrs[k];
+      else if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), attrs[k]);
+      else if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) e.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+    }
+    (kids || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function toast(msg) { var t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(function () { t.hidden = true; }, 2600); }
+
+  // ---- completion logic ----
+  function questionsFor(it) { return it.questions || PKG.groups[groupOf[it.id]].questions || []; }
+  function isRequired(qid, resp) {
+    var q = Q[qid];
+    if (q.required) return true;
+    if (q.require_when) {
+      var v = resp[q.require_when.q], allowed = q.require_when.in;
+      if (Array.isArray(v)) return v.some(function (x) { return allowed.indexOf(x) >= 0; });
+      return allowed.indexOf(v) >= 0;
+    }
+    return false;
+  }
+  function answered(qid, v) {
+    if (v === undefined || v === null) return false;
+    if (Array.isArray(v)) return v.length > 0;
+    return String(v).trim() !== "";
+  }
+  function itemComplete(it) {
+    var r = state.responses[it.id] || {};
+    if (it.optional && !Object.keys(r).some(function (k) { return k[0] !== "_" && answered(k, r[k]); })) return true;
+    return questionsFor(it).every(function (qid) { return !isRequired(qid, r) || answered(qid, r[qid]); });
+  }
+  function itemTouched(it) { var r = state.responses[it.id]; return !!r && Object.keys(r).some(function (k) { return k[0] !== "_" && answered(k, r[k]); }); }
+  function counts(list) { var c = 0; list.forEach(function (it) { if (itemComplete(it) && (itemTouched(it) || it.optional)) c++; }); return c; }
+  function requiredItems() { return items.filter(function (it) { return !it.optional; }); }
+  function filledEntries() { return items.filter(function (it) { return it.optional && !it.profile && itemTouched(it) && itemComplete(it); }).length; }
+  function allDone() {
+    var req = requiredItems().every(function (it) { return itemComplete(it) && itemTouched(it); });
+    var opt = items.filter(function (it) { return it.optional; }).every(itemComplete);
+    return req && opt && filledEntries() >= (PKG.min_completed_optional || 0);
+  }
+
+  function setResp(it, qid, value) {
+    if (state.signoff) return;
+    var r = state.responses[it.id] || (state.responses[it.id] = {});
+    r[qid] = value; r._ts = new Date().toISOString();
+    persist(); refreshItem(it); refreshChrome();
+  }
+
+  // ---- rendering ----
+  function renderDisplay(it, block) {
+    switch (block.type) {
+      case "kv":
+        return el("dl", { "class": "kv" }, [].concat.apply([], block.rows.map(function (r) { return [el("dt", { text: tx(r[0]) }), el("dd", { text: tx(r[1]) })]; })));
+      case "text":
+        return el("p", { "class": block.style === "hint" ? "hint" : null, text: block.style === "hint" || it.profile ? tx(block.value) : block.value });
+      case "list":
+        return el("div", null, [block.label ? el("div", { "class": "hint", text: tx(block.label) }) : null,
+          el("ul", { "class": "plain" }, block.values.map(function (v) { return el("li", { "class": block.mono ? "mono" : null, text: it.profile ? tx(v) : v }); }))]);
+      case "pair":
+        return el("div", { "class": "pair" }, [el("span", { text: block.from }), el("span", { "class": "arrow", text: block.label ? "→ " + tx(block.label) + " →" : "→" }), el("span", { text: block.to })]);
+      case "code":
+        return el("div", null, [block.label ? el("span", { "class": "hint", text: tx(block.label) + " " }) : null, el("code", { text: block.value })]);
+      case "passage":
+        var wrap = el("div", null, []);
+        if (block.before) wrap.appendChild(el("p", { "class": "ctx" }, [el("b", { text: T("Before") }), block.before]));
+        var para = el("p", { "class": "passage", lang: block.lang || null });
+        var sel = ((state.responses[it.id] || {})[block.select_question] || []);
+        block.tokens.forEach(function (t, i) {
+          if (block.select_question) {
+            var b = el("button", { type: "button", "class": "tok" + (sel.indexOf(i) >= 0 ? " on" : ""), "aria-pressed": sel.indexOf(i) >= 0 ? "true" : "false", text: t,
+              onclick: function () {
+                var cur = ((state.responses[it.id] || {})[block.select_question] || []).slice();
+                var at = cur.indexOf(i); if (at >= 0) cur.splice(at, 1); else cur.push(i);
+                cur.sort(function (a, c) { return a - c; });
+                setResp(it, block.select_question, cur);
+              } });
+            para.appendChild(b);
+          } else para.appendChild(el("span", { "class": "tok", text: t }));
+          para.appendChild(document.createTextNode(" "));
+        });
+        wrap.appendChild(para);
+        if (block.after) wrap.appendChild(el("p", { "class": "ctx" }, [el("b", { text: T("After") }), block.after]));
+        return wrap;
+    }
+    return null;
+  }
+
+  function renderQuestion(it, qid) {
+    var q = Q[qid], r = state.responses[it.id] || {}, name = "q-" + it.id + "-" + qid;
+    if (q.type === "tokens") return tokenHint(it, qid); // answered by clicking words in the passage
+    var req = isRequired(qid, r);
+    var box = el("div", { "class": "q", "data-q": qid });
+    box.appendChild(el("div", { "class": "label", id: name + "-l" }, [tx(q.label), req ? el("span", { "class": "req", text: T("required") }) : null]));
+    if (q.help) box.appendChild(el("div", { "class": "hint", text: tx(q.help) }));
+    var why = q.why ? el("div", { "class": "why" }, [el("b", { text: T("Why we ask.") + " " }), tx(q.why)]) : null;
+    if (q.type === "agree") {
+      var aid = name + "-cb", on0 = r[qid] === true;
+      box.innerHTML = "";
+      box.appendChild(el("label", { "class": "opt" + (on0 ? " on" : ""), "for": aid }, [
+        el("input", { type: "checkbox", id: aid, checked: on0, onchange: function (e) { setResp(it, qid, e.target.checked ? true : null); } }),
+        el("span", null, [tx(q.label), el("span", { "class": "req", text: " " + T("required") })])]));
+      return box;
+    }
+    if (q.type === "multi") {
+      var cur = Array.isArray(r[qid]) ? r[qid] : [];
+      var mg = el("div", { "class": "opts", role: "group", "aria-labelledby": name + "-l" });
+      q.options.forEach(function (o, i) {
+        var on = cur.indexOf(o.value) >= 0;
+        mg.appendChild(el("label", { "class": "opt" + (on ? " on" : ""), "for": name + "-" + i }, [
+          el("input", { type: "checkbox", id: name + "-" + i, checked: on, onchange: function (e) {
+            var prev = (state.responses[it.id] || {})[qid], next = (Array.isArray(prev) ? prev : []).filter(function (v) { return v !== o.value; });
+            if (e.target.checked) next = o.value === "prefer_not" ? ["prefer_not"] : next.filter(function (v) { return v !== "prefer_not"; }).concat([o.value]);
+            next = q.options.map(function (x) { return x.value; }).filter(function (v) { return next.indexOf(v) >= 0; });
+            setResp(it, qid, next.length ? next : null);
+          } }),
+          el("span", null, [tx(o.label), o.help ? el("span", { "class": "help", text: tx(o.help) }) : null])]));
+      });
+      box.appendChild(mg);
+      if (why) box.appendChild(why);
+      return box;
+    }
+    if (q.type === "choice") {
+      var opts = el("div", { "class": "opts" + (q.layout === "row" ? " row" : ""), role: "radiogroup", "aria-labelledby": name + "-l" });
+      q.options.forEach(function (o, i) {
+        var on = r[qid] === o.value;
+        var input = el("input", { type: "radio", name: name, value: o.value, id: name + "-" + i, checked: on, onchange: function () { setResp(it, qid, o.value); } });
+        opts.appendChild(el("label", { "class": "opt" + (on ? " on" : ""), "for": name + "-" + i }, [input,
+          el("span", null, [tx(o.label), o.help ? el("span", { "class": "help", text: tx(o.help) }) : null]),
+          o.key ? el("span", { "class": "key", text: o.key }) : null]));
+      });
+      box.appendChild(opts);
+      if (why) box.appendChild(why);
+    } else {
+      var ta = el(q.type === "line" ? "input" : "textarea", { id: name, "aria-labelledby": name + "-l", placeholder: tx(q.placeholder || ""), type: q.type === "line" ? "text" : null });
+      ta.value = r[qid] || "";
+      ta.addEventListener("input", function () { if (state.signoff) return; var r2 = state.responses[it.id] || (state.responses[it.id] = {}); r2[qid] = ta.value; r2._ts = new Date().toISOString(); persist(); refreshChrome(); refreshStatus(it); });
+      box.appendChild(ta);
+      if (why) box.appendChild(why);
+    }
+    return box;
+  }
+
+  function tokenHint(it, qid) {
+    var r = state.responses[it.id] || {};
+    var req = isRequired(qid, r);
+    return el("div", { "class": "q" }, [el("div", { "class": "label" }, [tx(Q[qid].label), req ? el("span", { "class": "req", text: T("required") }) : null]),
+      el("div", { "class": "hint", text: Q[qid].help ? tx(Q[qid].help) : T("Click words in the passage to mark them; click again to unmark.") })]);
+  }
+
+  function renderItem(it, n) {
+    var card = el("section", { "class": "panel item", id: "item-" + it.id, "data-item": it.id });
+    fillItem(card, it, n);
+    return card;
+  }
+  function fillItem(card, it, n) {
+    card.innerHTML = "";
+    var done = itemComplete(it) && (itemTouched(it) || it.optional);
+    card.className = "panel item" + (done && itemTouched(it) ? " complete" : "");
+    card.appendChild(el("div", { "class": "item-head" }, [el("span", { text: (it.label ? tx(it.label) : T("Item {n}", { n: n })) + "  ·  " + it.id }),
+      el("span", { "class": "st " + (done ? "ok" : "no"), text: statusText(it, done) })]));
+    (it.display || []).forEach(function (b) { var d = renderDisplay(it, b); if (d) card.appendChild(d); });
+    questionsFor(it).forEach(function (qid) { var qn = renderQuestion(it, qid); if (qn) card.appendChild(qn); });
+    var fb = it.feedback, given = fb && (state.responses[it.id] || {})[fb.q];
+    if (fb && given) {
+      var exp = (Q[fb.q].options || []).filter(function (o) { return o.value === fb.expected; })[0];
+      card.appendChild(el("div", { "class": "feedback" + (given === fb.expected ? " match" : "") }, [
+        el("strong", { text: given === fb.expected ? T("Matches the suggested answer.") + " " : T("Suggested answer: {answer}.", { answer: exp ? tx(exp.label) : fb.expected }) + " " }), tx(fb.why)]));
+    }
+  }
+  function refreshItem(it) {
+    var card = document.getElementById("item-" + it.id);
+    if (!card) return;
+    var active = document.activeElement && card.contains(document.activeElement) ? document.activeElement.id : null;
+    fillItem(card, it, card.getAttribute("data-n"));
+    if (active && document.getElementById(active)) document.getElementById(active).focus();
+  }
+  function statusText(it, done) { return done ? (itemTouched(it) ? T("Complete") : T("Optional, left blank")) : T("To do"); }
+  function refreshStatus(it) {
+    var card = document.getElementById("item-" + it.id); if (!card) return;
+    var done = itemComplete(it) && (itemTouched(it) || it.optional);
+    var st = card.querySelector(".st"); st.className = "st " + (done ? "ok" : "no"); st.textContent = statusText(it, done);
+  }
+
+  function refreshChrome() {
+    var req = requiredItems(), minOpt = PKG.min_completed_optional || 0;
+    var doneReq = counts(req) + Math.min(filledEntries(), minOpt), total = req.length + minOpt;
+    var pct = total ? Math.min(100, Math.round(100 * doneReq / total)) : 100;
+    document.getElementById("barfill").style.width = pct + "%";
+    document.getElementById("progtext").textContent = T("{done} of {total} required items", { done: doneReq, total: total }) + (state.signoff ? " · " + T("signed off") : "");
+    renderNav();
+  }
+
+  function renderNav() {
+    var nav = document.getElementById("nav"); nav.innerHTML = "";
+    var ol = el("ol");
+    ol.appendChild(el("li", null, [el("a", { href: "#", "class": state.view === "intro" ? "on" : null, onclick: function (e) { e.preventDefault(); go("intro"); } }, [el("span", { text: T("Instructions") })])]));
+    nav.appendChild(ol);
+    var section = null, ol2 = null;
+    PKG.groups.forEach(function (g, gi) {
+      var sec = g.section || PKG.group_noun_plural || "Sections";
+      if (sec !== section) { section = sec; nav.appendChild(el("div", { "class": "sect", text: tx(sec) })); ol2 = el("ol", { "data-section": sec }); nav.appendChild(ol2); }
+      var c = counts(g.items), t = g.items.length;
+      ol2.appendChild(el("li", null, [el("a", { href: "#", "class": state.view === "g" + gi ? "on" : null, onclick: function (e) { e.preventDefault(); go("g" + gi); } },
+        [el("span", { text: tx(g.nav || g.heading) }), el("span", { "class": "n" + (c === t ? " ok" : ""), text: c + "/" + t })])]));
+    });
+    if (section !== "Finish") { nav.appendChild(el("div", { "class": "sect", text: T("Finish") })); ol2 = el("ol", { "data-section": "Finish" }); nav.appendChild(ol2); }
+    ol2.appendChild(el("li", null, [el("a", { href: "#", "class": state.view === "sign" ? "on" : null, onclick: function (e) { e.preventDefault(); go("sign"); } }, [el("span", { text: T("Sign off and export") }), el("span", { "class": "n" + (state.signoff ? " ok" : ""), text: state.signoff ? T("signed") : "" })])]));
+  }
+
+  function go(view) { state.view = view; persist(); render(); var m = document.getElementById("main"); m.focus({ preventScroll: true }); window.scrollTo(0, 0); }
+
+  function render() {
+    var main = document.getElementById("main"); main.innerHTML = "";
+    main.className = state.signoff ? "locked" : "";
+    if (state.signoff && state.view !== "sign") main.appendChild(el("div", { "class": "notice ok", text: T("You have signed off. Answers are locked; to change one, withdraw the sign-off on the last page.") }));
+    if (state.view === "intro") renderIntro(main);
+    else if (state.view === "sign") renderSign(main);
+    else renderGroup(main, parseInt(state.view.slice(1), 10));
+    refreshChrome();
+  }
+
+  function renderIntro(main) {
+    main.appendChild(el("h2", { text: tx(PKG.title) }));
+    var dn = draftNotice(); if (dn) main.appendChild(dn);
+    var p = el("section", { "class": "panel" });
+    (PKG.instructions || []).forEach(function (para) {
+      if (Array.isArray(para)) p.appendChild(el("ul", { "class": "plain" }, para.map(function (x) { return el("li", { text: tx(x) }); })));
+      else p.appendChild(el("p", { text: tx(para) }));
+    });
+    main.appendChild(p);
+    if (PKG.scale) {
+      var s = el("section", { "class": "panel" }, [el("h3", { text: T("Answer options") })]);
+      PKG.scale.forEach(function (row) { s.appendChild(el("p", null, [el("strong", { text: row[0] + ". " }), row[1]])); });
+      main.appendChild(s);
+    }
+    main.appendChild(el("div", { "class": "notice", text: PKG.practice ? T("This is a practice round. Nothing you enter is sent or used.") :
+      T("Your answers are saved in this browser as you go. Use “Save progress file” to keep a copy or move to another computer.") + " " +
+      (HOSTED ? T("This page never sends your answers anywhere: they leave this computer only when you send the exported file.") : T("This file never sends anything over the internet.")) }));
+    main.appendChild(el("div", { "class": "pager" }, [el("span"), el("button", { "class": "btn primary", type: "button", text: T("Start"), onclick: function () { go(firstOpenGroup()); } })]));
+  }
+  function firstOpenGroup() {
+    for (var gi = 0; gi < PKG.groups.length; gi++) if (counts(PKG.groups[gi].items) < PKG.groups[gi].items.length) return "g" + gi;
+    return "sign";
+  }
+
+  function renderGroup(main, gi) {
+    var g = PKG.groups[gi];
+    main.appendChild(el("h2", { text: tx(g.heading) }));
+    if (g.context && g.context.length) {
+      var c = el("section", { "class": "panel need" });
+      g.context.forEach(function (b) { var d = renderDisplay({ id: "_ctx" }, b); if (d) c.appendChild(d); });
+      main.appendChild(c);
+    }
+    g.items.forEach(function (it, i) { var card = renderItem(it, i + 1); card.setAttribute("data-n", i + 1); main.appendChild(card); });
+    var prev = gi > 0 ? "g" + (gi - 1) : "intro", next = gi < PKG.groups.length - 1 ? "g" + (gi + 1) : "sign";
+    main.appendChild(el("div", { "class": "pager" }, [
+      el("button", { "class": "btn", type: "button", text: T("Previous"), onclick: function () { go(prev); } }),
+      el("button", { "class": "btn primary", type: "button", text: next === "sign" ? T("Go to sign-off") : T("Next"), onclick: function () { go(next); } })]));
+  }
+
+  function renderSign(main) {
+    main.appendChild(el("h2", { text: T("Sign off and export") }));
+    var done = allDone();
+    var missing = requiredItems().filter(function (it) { return !(itemComplete(it) && itemTouched(it)); });
+    if (!done) {
+      var minOpt = PKG.min_completed_optional || 0;
+      var filled = filledEntries();
+      var msg = missing.length ? T("{n} required item(s) still need an answer. Sign-off opens when every required item is complete.", { n: missing.length })
+        : (filled < minOpt ? T("Please complete at least {min} entries (you have {filled}). Sign-off opens after that.", { min: minOpt, filled: filled })
+        : T("Some started entries are incomplete: finish them or clear their fields."));
+      var box = el("section", { "class": "notice", text: msg });
+      main.appendChild(box);
+      if (missing.length) {
+        var ul = el("ul", { "class": "plain" });
+        missing.slice(0, 12).forEach(function (it) { ul.appendChild(el("li", null, [el("a", { href: "#", text: tx(PKG.groups[groupOf[it.id]].nav || PKG.groups[groupOf[it.id]].heading) + ": " + it.id, onclick: function (e) { e.preventDefault(); go("g" + groupOf[it.id]); setTimeout(function () { var c = document.getElementById("item-" + it.id); if (c) c.scrollIntoView({ block: "center" }); }, 30); } })])); });
+        if (missing.length > 12) ul.appendChild(el("li", { text: T("and {n} more", { n: missing.length - 12 }) }));
+        main.appendChild(el("section", { "class": "panel" }, [ul]));
+      }
+    }
+    var so = PKG.signoff, signed = state.signoff;
+    var form = el("section", { "class": "panel" }, [el("h3", { text: T("Reviewer sign-off") })]);
+    var fields = {};
+    var g2 = el("div", { "class": "grid2" });
+    so.fields.forEach(function (f) {
+      var id = "so-" + f.id;
+      var inp = el("input", { type: "text", id: id, value: signed ? (signed.fields[f.id] || "") : (f.prefill || ""), disabled: !!signed });
+      fields[f.id] = inp;
+      g2.appendChild(el("div", { "class": "q" }, [el("label", { "class": "label", "for": id, text: tx(f.label) }), f.help ? el("div", { "class": "hint", text: tx(f.help) }) : null, inp]));
+    });
+    form.appendChild(g2);
+    var checks = [];
+    so.statements.forEach(function (s, i) {
+      var id = "so-st-" + i;
+      var cb = el("input", { type: "checkbox", id: id, checked: !!signed, disabled: !!signed });
+      checks.push(cb);
+      form.appendChild(el("div", { "class": "check" }, [cb, el("label", { "for": id, text: tx(s) })]));
+    });
+    var sigId = "so-signature";
+    var sig = el("input", { type: "text", id: sigId, value: signed ? signed.signature : "", disabled: !!signed, placeholder: T("Type your full name") });
+    form.appendChild(el("div", { "class": "q" }, [el("label", { "class": "label", "for": sigId, text: T("Signature (type your full name)") }), sig]));
+    var err = el("div", { "class": "notice err", hidden: true });
+    form.appendChild(err);
+    if (!signed) {
+      form.appendChild(el("div", { "class": "pager" }, [el("span"), el("button", { "class": "btn primary", type: "button", text: T("Sign off"), disabled: !done, onclick: function () {
+        var vals = {}; var bad = [];
+        so.fields.forEach(function (f) { vals[f.id] = fields[f.id].value.trim(); if (f.required && !vals[f.id]) bad.push(tx(f.label)); });
+        if (checks.some(function (c) { return !c.checked; })) bad.push(T("every statement must be ticked"));
+        if (!sig.value.trim()) bad.push(T("signature"));
+        if (bad.length) { err.hidden = false; err.textContent = T("Please complete: {list}.", { list: bad.join("; ") }); return; }
+        state.signoff = { fields: vals, statements: so.statements.slice(), signature: sig.value.trim(), signed_at: new Date().toISOString(), ui_language: LANG };
+        persist(); render(); toast(T("Signed off. Now export your results."));
+      } })]));
+    } else {
+      form.appendChild(el("p", { "class": "hint", text: T("Signed {when}.", { when: new Date(signed.signed_at).toLocaleString(LANG === "it" ? "it-IT" : undefined) }) }));
+      form.appendChild(el("div", { "class": "pager" }, [el("button", { "class": "btn", type: "button", text: T("Withdraw sign-off to edit answers"), onclick: function () { state.signoff = null; persist(); render(); toast(T("Sign-off withdrawn. Answers are editable again.")); } }), el("span")]));
+    }
+    main.appendChild(form);
+    var ex = el("section", { "class": "panel" }, [el("h3", { text: T("Export results") }),
+      el("p", { text: T("Export the results file and send it to the study team. The JSON file is the official record; the CSV is a copy for spreadsheets.") }),
+      el("div", { "class": "actions" }, [
+        el("button", { "class": "btn primary", type: "button", text: T("Export results (JSON)"), disabled: !signed, onclick: function () { download(fileStem() + ".json", JSON.stringify(result(true), null, 2), "application/json"); } }),
+        el("button", { "class": "btn", type: "button", text: T("Export results (CSV)"), disabled: !signed, onclick: function () { download(fileStem() + ".csv", toCSV(), "text/csv"); } })]),
+      signed ? null : el("p", { "class": "hint", text: T("Export opens after sign-off. Until then, use “Save progress file” at the top.") }),
+      signed ? el("p", { "class": "hint", text: T("After you have sent the JSON file, you can remove your answers from this browser. Please do this on a shared computer.") }) : null,
+      signed ? el("div", { "class": "actions" }, [el("button", { "class": "btn", type: "button", text: T("Remove my answers from this browser"), onclick: function () {
+        if (!confirm(T("Remove your answers from this browser? Make sure you have exported and sent your results file first."))) return;
+        try { localStorage.removeItem(STORE_KEY); sessionStorage.removeItem(CODE_KEY); } catch (e) {}
+        state.responses = {}; state.signoff = null; state.view = "intro";
+        document.querySelector("nav").hidden = true;
+        document.getElementById("main").innerHTML = ""; document.getElementById("main").appendChild(el("div", { "class": "notice ok", text: T("Your answers have been removed from this browser. You can close this page.") }));
+      } })]) : null]);
+    main.appendChild(ex);
+  }
+
+  // ---- export / import ----
+  function fileStem() {
+    var d = new Date().toISOString().slice(0, 10);
+    return "harmir_" + PKG.task + "_" + (PKG.reviewer && PKG.reviewer.id || "reviewer") + "_" + d + (state.signoff ? "" : "_progress");
+  }
+  function cleanResponses() {
+    var out = {};
+    Object.keys(state.responses).sort().forEach(function (id) { if (itemById[id]) out[id] = state.responses[id]; });
+    return out;
+  }
+  function result(final) {
+    return { schema: "harmir-review-result/1", tool_version: TOOL_VERSION, package_id: PKG.package_id, package_sha256: PKG.package_sha256,
+      task: PKG.task, reviewer: PKG.reviewer, final: !!(final && state.signoff), complete: allDone(), n_items: items.length,
+      started_at: state.started_at, exported_at: new Date().toISOString(), ui_language: LANG, responses: cleanResponses(), signoff: state.signoff };
+  }
+  function csvCell(v) { if (Array.isArray(v)) v = v.join(" "); v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+  function toCSV() {
+    var rows = [["package_id", "reviewer", "group", "item_id", "question", "value", "answered_at"]];
+    items.forEach(function (it) {
+      var r = state.responses[it.id] || {};
+      questionsFor(it).forEach(function (qid) { rows.push([PKG.package_id, PKG.reviewer && PKG.reviewer.id, PKG.groups[groupOf[it.id]].nav || PKG.groups[groupOf[it.id]].heading, it.id, qid, r[qid], r._ts || ""]); });
+    });
+    return rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+  }
+  function download(name, text, type) {
+    var blob = new Blob([text], { type: type + ";charset=utf-8" });
+    var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    toast(T("Saved {name}", { name: name }));
+  }
+  function wire() {
+  document.getElementById("btn-save").addEventListener("click", function () { download(fileStem().replace(/_progress$/, "") + "_progress.json", JSON.stringify(result(false), null, 2), "application/json"); });
+  document.getElementById("file-resume").addEventListener("change", function (e) {
+    var f = e.target.files[0]; if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      try {
+        var d = JSON.parse(rd.result);
+        if (d.package_id !== PKG.package_id) { toast(T("That file belongs to a different review package.")); return; }
+        state.responses = d.responses || {}; state.signoff = d.signoff || null; if (d.started_at) state.started_at = d.started_at;
+        persist(); render(); toast(T("Progress restored."));
+      } catch (err) { toast(T("Could not read that file.")); }
+      e.target.value = "";
+    };
+    rd.readAsText(f);
+  });
+
+  // ---- keyboard: number keys pick an option in the item under focus or the first incomplete visible item ----
+  document.addEventListener("keydown", function (e) {
+    if (state.signoff || e.ctrlKey || e.metaKey || e.altKey) return;
+    var tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "textarea" || (tag === "input" && e.target.type === "text")) return;
+    if (!/^[1-9]$/.test(e.key) || state.view[0] !== "g") return;
+    var card = e.target.closest && e.target.closest("[data-item]");
+    if (!card) { var g = PKG.groups[parseInt(state.view.slice(1), 10)]; var open = g.items.filter(function (it) { return !itemTouched(it); })[0]; if (open) card = document.getElementById("item-" + open.id); }
+    if (!card) return;
+    var it = itemById[card.getAttribute("data-item")];
+    var qid = questionsFor(it).filter(function (q) { return Q[q].type === "choice" && Q[q].keys; })[0];
+    if (!qid) return;
+    var opt = Q[qid].options.filter(function (o) { return o.key === e.key; })[0];
+    if (!opt) return;
+    e.preventDefault(); setResp(it, qid, opt.value);
+    var c2 = document.getElementById("item-" + it.id); if (c2) c2.scrollIntoView({ block: "nearest" });
+  });
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
