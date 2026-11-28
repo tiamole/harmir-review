@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>HARMIR study team area</title>
+<style>
+body{font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;color:#1d2330}
+h1{font-size:1.6rem}h2{margin-top:2.2rem;border-bottom:1px solid #ccd;padding-bottom:.2rem}h3{margin-top:1.6rem}
+table{border-collapse:collapse;width:100%;margin:.6rem 0}th,td{border:1px solid #ccd;padding:.35rem .5rem;text-align:left;vertical-align:top}
+th{background:#eef0f5}.box{border:2px solid #b3261e;background:#fdf2f1;padding:.6rem 1rem;border-radius:6px}
+.note{color:#555;font-size:.92rem}.tag{font-size:.8rem;color:#555}ul.opts{margin:.2rem 0 .6rem}
+code{background:#f2f3f6;padding:0 .2rem}@media print{h2{page-break-before:auto}a{color:inherit}}
+#lock{max-width:34rem}#lock input{font:inherit;font-family:ui-monospace,Consolas,monospace;width:100%;padding:.5rem;margin:.4rem 0;box-sizing:border-box}
+button{font:inherit;padding:.35rem .8rem;border:1px solid #8a93a6;border-radius:5px;background:#fff;cursor:pointer}
+button.primary{background:#1f4e8c;color:#fff;border-color:#1f4e8c}.err{color:#b3261e}
+.docs{list-style:none;padding:0}.docs li{display:flex;gap:.6rem;align-items:baseline;padding:.3rem 0;border-bottom:1px solid #e3e6ee}
+.docs .t{flex:1}.level{display:inline-block;padding:.1rem .5rem;border-radius:4px;background:#1f4e8c;color:#fff;font-size:.85rem}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div class="bar"><p class="note"><a href="index.html">Study website</a></p><p class="note" id="who"></p></div>
+<main id="app">
+  <h1>HARMIR study team area</h1>
+  <section id="lock">
+    <p>This page is for members of the study team. It holds the study materials for the team's internal review and
+      the ethics (IRB) submission, encrypted. Enter the team access code you were given; the materials are decrypted
+      in this browser and nothing is sent anywhere.</p>
+    <p class="note">Participants do not need this page. If you were invited to take part in the study, use the review
+      page and the code in your invitation.</p>
+    <form id="form"><label for="code">Team access code</label>
+      <input id="code" autocomplete="off" spellcheck="false" placeholder="XXXXXX-XXXXX-XXXXX-XXXXX-XXXXX">
+      <button class="primary" type="submit">Open</button></form>
+    <p id="msg" role="status"></p>
+  </section>
+  <section id="content" hidden></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var CODE_KEY = "harmir_team_code", INDEX = null, KEY = null, KEY_SALT = null, CODE = null;
+  function $(id) { return document.getElementById(id); }
+  function normCode(c) { return String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); }
+  function b64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function key(sealed) {
+    if (KEY && KEY_SALT === sealed.salt) return Promise.resolve(KEY);
+    var enc = new TextEncoder();
+    return crypto.subtle.importKey("raw", enc.encode(normCode(CODE).slice(6)), "PBKDF2", false, ["deriveKey"]).then(function (base) {
+      return crypto.subtle.deriveKey({ name: "PBKDF2", salt: b64(sealed.salt), iterations: sealed.iterations, hash: "SHA-256" },
+        base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    }).then(function (k) { KEY = k; KEY_SALT = sealed.salt; return k; });
+  }
+  function openSealed(path) {
+    return fetch(path, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error("not found");
+      return r.json();
+    }).then(function (sealed) {
+      return key(sealed).then(function (k) { return crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(sealed.iv) }, k, b64(sealed.ciphertext)); });
+    }).then(function (buf) { return JSON.parse(new TextDecoder().decode(buf)); });
+  }
+  function unlock(code) {
+    if (!(window.crypto && crypto.subtle)) { $("msg").innerHTML = '<span class="err">This browser cannot decrypt the materials. Please use a current version of Chrome, Edge, Firefox or Safari.</span>'; return; }
+    var n = normCode(code);
+    if (n.length !== 26) { $("msg").innerHTML = '<span class="err">A team access code has 26 letters and digits.</span>'; return; }
+    CODE = n; KEY = null;
+    $("msg").textContent = "Opening...";
+    openSealed("t/" + n.slice(0, 6).toLowerCase() + ".json").then(function (index) {
+      INDEX = index;
+      try { sessionStorage.setItem(CODE_KEY, n); } catch (e) {}
+      render();
+    }, function () {
+      try { sessionStorage.removeItem(CODE_KEY); } catch (e) {}
+      $("msg").innerHTML = '<span class="err">This code does not open the team area. Check it and try again.</span>';
+    });
+  }
+  function docById(id) { for (var i = 0; i < INDEX.docs.length; i++) if (INDEX.docs[i].id === id) return INDEX.docs[i]; return null; }
+  function size(b) { return b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1024)) + " KB"; }
+  function render() {
+    $("lock").hidden = true;
+    $("who").innerHTML = 'Team area: <span class="level">' + esc(INDEX.level_title) + '</span> <button id="out" type="button">Lock</button>';
+    $("out").onclick = function () { try { sessionStorage.removeItem(CODE_KEY); } catch (e) {} location.replace(location.pathname); };
+    var h = [INDEX.overview_html, "<h2>All documents</h2>",
+      '<p class="note">Open shows a document in a new tab; review files work as they will for reviewers, and anything you enter stays in this browser. Download saves a copy: keep it within the study team.</p>'];
+    INDEX.groups.forEach(function (g) {
+      h.push('<h3 id="' + esc(g.anchor) + '">' + esc(g.title) + '</h3><ul class="docs">');
+      INDEX.docs.filter(function (d) { return d.group === g.id; }).forEach(function (d) {
+        h.push('<li><span class="t">' + esc(d.title) + ' <span class="tag">' + esc(d.name) + ", " + size(d.bytes) + '</span></span>' +
+          '<button type="button" data-open="' + esc(d.id) + '">Open</button><button type="button" data-download="' + esc(d.id) + '">Download</button></li>');
+      });
+      h.push("</ul>");
+    });
+    h.push('<p class="note">Built ' + esc(INDEX.built) + " with HARMIR " + esc(INDEX.harmir) + ".</p>");
+    $("content").innerHTML = h.join("");
+    $("content").hidden = false;
+  }
+  function blobFor(doc, content) {
+    if (doc.kind === "html") return new Blob([content], { type: "text/html;charset=utf-8" });
+    var bom = /\.csv$/.test(doc.name) ? "﻿" : "";
+    return new Blob([bom + content], { type: (/\.csv$/.test(doc.name) ? "text/csv" : "text/plain") + ";charset=utf-8" });
+  }
+  function view(doc, download) {
+    var w = download ? null : window.open("", "_blank");
+    if (w) { try { w.document.write("<p style=\"font-family:sans-serif\">Opening " + esc(doc.title) + "...</p>"); } catch (e) {} }
+    openSealed(doc.file).then(function (d) {
+      var url = URL.createObjectURL(blobFor(doc, d.content));
+      if (download || !w) {
+        var a = document.createElement("a"); a.href = url; a.download = doc.name; document.body.appendChild(a); a.click(); a.remove();
+      } else {
+        w.location.href = url;
+      }
+    }, function () { if (w) w.close(); alert("This document could not be opened."); });
+  }
+  $("content").addEventListener("click", function (ev) {
+    var t = ev.target.closest("[data-doc],[data-open],[data-download]");
+    if (!t) return;
+    var id = t.getAttribute("data-doc") || t.getAttribute("data-open") || t.getAttribute("data-download"), doc = docById(id);
+    if (!doc) return;
+    ev.preventDefault();
+    view(doc, t.hasAttribute("data-download"));
+  });
+  $("form").addEventListener("submit", function (ev) { ev.preventDefault(); unlock($("code").value); });
+  var m = /[#&]code=([A-Za-z0-9-]+)/.exec(location.hash), code = m ? m[1] : null;
+  if (m) { try { history.replaceState(null, "", location.pathname); } catch (e) {} }
+  if (!code) { try { code = sessionStorage.getItem(CODE_KEY); } catch (e) {} }
+  if (code) unlock(code);
+})();
+</script>
+</body>
+</html>
